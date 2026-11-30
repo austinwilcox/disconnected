@@ -1,4 +1,8 @@
 import { Command } from "https://deno.land/x/cliffy@v0.25.2/command/mod.ts";
+import {
+  Confirm,
+  Input,
+} from "https://deno.land/x/cliffy@v0.25.2/prompt/mod.ts";
 import * as path from "https://deno.land/std@0.167.0/path/mod.ts";
 import { createNeededDirectoriesAndFiles } from "./startup.ts";
 import {
@@ -7,6 +11,7 @@ import {
 } from "./utils/index.ts";
 import { Tmux, TmuxBuilder } from "./utils/tmux.ts";
 
+const VERSION = "0.6.0";
 const home = Deno.env.get("HOME");
 const isInTmux = Deno.env.get("TERM_PROGRAM")?.includes("tmux");
 const shell = Deno.env.get("SHELL") ?? "";
@@ -303,6 +308,96 @@ async function tmuxQuery(args: string[]): Promise<string> {
   return new TextDecoder().decode(stdout).trim();
 }
 
+/**
+ * Inspect a running tmux session and build the window/pane config for it.
+ * Throws if the session cannot be found.
+ */
+async function captureSessionWindows(session: string): Promise<IWindow[]> {
+  const windowsRaw = await tmuxQuery([
+    "list-windows", "-t", session, "-F",
+    `#{window_index}${SEP}#{window_name}`,
+  ]);
+
+  const windows = windowsRaw.split("\n").filter(Boolean).map((line) => {
+    const [index, name] = line.split(SEP);
+    return { index, name };
+  });
+
+  const windowConfigs: IWindow[] = [];
+
+  for (const window of windows) {
+    const panesRaw = await tmuxQuery([
+      "list-panes", "-t", `${session}:${window.index}`,
+      "-F",
+      `#{pane_index}${SEP}#{pane_current_path}${SEP}#{pane_current_command}${SEP}#{pane_top}${SEP}#{pane_left}${SEP}#{pane_id}`,
+    ]);
+
+    const panes = panesRaw.split("\n").filter(Boolean).map((line) => {
+      const parts = line.split(SEP);
+      return {
+        index: parts[0],
+        currentPath: parts[1],
+        currentCommand: parts[2],
+        top: parseInt(parts[3]),
+        left: parseInt(parts[4]),
+        id: parts[5],
+      };
+    });
+
+    if (panes.length === 0) continue;
+
+    // The pane running this command would otherwise record "disconnected"
+    // (or "deno") as its command and re-run it on restore.
+    const invokingPane = Deno.env.get("TMUX_PANE");
+    const paneCommands = (pane: typeof panes[0]): string[] => {
+      if (SHELLS.includes(pane.currentCommand)) return [];
+      if (pane.id === invokingPane) return [];
+      return [pane.currentCommand];
+    };
+
+    // Infer split direction by comparing pane top position to the first pane.
+    // Same top → side-by-side → horizontal split. Different top → vertical split.
+    const splitDirection = (
+      firstPane: typeof panes[0],
+      pane: typeof panes[0],
+    ): string => pane.top === firstPane.top ? "horizontal" : "vertical";
+
+    const [firstPane, ...restPanes] = panes;
+
+    const windowConfig: IWindow = {
+      name: window.name,
+      basePath: firstPane.currentPath,
+      commands: paneCommands(firstPane),
+      shouldCloseAfterCommand: false,
+      concatenateBasePathToGlobalBasePath: false,
+    };
+
+    if (restPanes.length > 0) {
+      windowConfig.panes = restPanes.map((pane) => ({
+        split: splitDirection(firstPane, pane),
+        basePath: pane.currentPath,
+        commands: paneCommands(pane),
+        shouldCloseAfterCommand: false,
+        concatenateBasePathToGlobalBasePath: false,
+      }));
+    }
+
+    windowConfigs.push(windowConfig);
+  }
+
+  return windowConfigs;
+}
+
+function writeConfigFile(configName: string, config: unknown): string {
+  const outputPath = `${basePathToDisconnectedDirectory}/${configName}.json`;
+  const encoder = new TextEncoder();
+  Deno.writeFileSync(
+    outputPath,
+    encoder.encode(JSON.stringify(config, null, 2) + "\n"),
+  );
+  return outputPath;
+}
+
 const captureCommand = new Command()
   .arguments("<session:string> [outputName:string]")
   .description(
@@ -318,79 +413,13 @@ const captureCommand = new Command()
       return;
     }
 
-    // Verify session exists
-    let windowsRaw: string;
+    let windowConfigs: IWindow[];
     try {
-      windowsRaw = await tmuxQuery([
-        "list-windows", "-t", session, "-F",
-        `#{window_index}${SEP}#{window_name}`,
-      ]);
+      windowConfigs = await captureSessionWindows(session);
     } catch (err) {
       console.error(`Could not find tmux session "${session}".`);
       console.error((err as Error).message);
       return;
-    }
-
-    const windows = windowsRaw.split("\n").filter(Boolean).map((line) => {
-      const [index, name] = line.split(SEP);
-      return { index, name };
-    });
-
-    const windowConfigs: IWindow[] = [];
-
-    for (const window of windows) {
-      const panesRaw = await tmuxQuery([
-        "list-panes", "-t", `${session}:${window.index}`,
-        "-F",
-        `#{pane_index}${SEP}#{pane_current_path}${SEP}#{pane_current_command}${SEP}#{pane_top}${SEP}#{pane_left}`,
-      ]);
-
-      const panes = panesRaw.split("\n").filter(Boolean).map((line) => {
-        const parts = line.split(SEP);
-        return {
-          index: parts[0],
-          currentPath: parts[1],
-          currentCommand: parts[2],
-          top: parseInt(parts[3]),
-          left: parseInt(parts[4]),
-        };
-      });
-
-      if (panes.length === 0) continue;
-
-      const paneCommands = (pane: typeof panes[0]): string[] => {
-        if (SHELLS.includes(pane.currentCommand)) return [];
-        return [pane.currentCommand];
-      };
-
-      // Infer split direction by comparing pane top position to the first pane.
-      // Same top → side-by-side → horizontal split. Different top → vertical split.
-      const splitDirection = (
-        firstPane: typeof panes[0],
-        pane: typeof panes[0],
-      ): string => pane.top === firstPane.top ? "horizontal" : "vertical";
-
-      const [firstPane, ...restPanes] = panes;
-
-      const windowConfig: IWindow = {
-        name: window.name,
-        basePath: firstPane.currentPath,
-        commands: paneCommands(firstPane),
-        shouldCloseAfterCommand: false,
-        concatenateBasePathToGlobalBasePath: false,
-      };
-
-      if (restPanes.length > 0) {
-        windowConfig.panes = restPanes.map((pane) => ({
-          split: splitDirection(firstPane, pane),
-          basePath: pane.currentPath,
-          commands: paneCommands(pane),
-          shouldCloseAfterCommand: false,
-          concatenateBasePathToGlobalBasePath: false,
-        }));
-      }
-
-      windowConfigs.push(windowConfig);
     }
 
     const config = {
@@ -400,15 +429,134 @@ const captureCommand = new Command()
       windows: windowConfigs,
     };
 
-    const outputPath = `${basePathToDisconnectedDirectory}/${configName}.json`;
-    const encoder = new TextEncoder();
-    Deno.writeFileSync(outputPath, encoder.encode(JSON.stringify(config, null, 2)));
+    const outputPath = writeConfigFile(configName, config);
     console.log(`Config captured and saved to: ${outputPath}`);
+  });
+
+const CONFIG_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+interface IConfigMetadata {
+  createdAt: string;
+  updatedAt?: string;
+  description?: string;
+  sourceSession: string;
+  hostname?: string;
+  user?: string;
+  tmuxVersion?: string;
+  disconnectedVersion: string;
+}
+
+async function tryRun(cmd: string, args: string[]): Promise<string | undefined> {
+  try {
+    const { stdout, success } = await new Deno.Command(cmd, { args }).output();
+    if (!success) return undefined;
+    return decoder.decode(stdout).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readExistingMetadata(configName: string): IConfigMetadata | undefined {
+  try {
+    const raw = Deno.readTextFileSync(
+      `${basePathToDisconnectedDirectory}/${configName}.json`,
+    );
+    return JSON.parse(raw).metadata;
+  } catch {
+    return undefined;
+  }
+}
+
+const saveCommand = new Command()
+  .arguments("[session:string]")
+  .description(
+    "Save a running tmux session as a config file. Defaults to the current " +
+    "session when run inside tmux. Prompts for a name and records metadata " +
+    "(creation date, host, tmux version, etc.).",
+  )
+  .action(async (_options, sessionArg?: string) => {
+    let session = sessionArg;
+    if (!session) {
+      if (!Deno.env.get("TMUX")) {
+        console.error(
+          "Not inside tmux. Pass a session name: disconnected save <session>",
+        );
+        return;
+      }
+      session = await tmuxQuery(["display-message", "-p", "#S"]);
+    }
+
+    let windowConfigs: IWindow[];
+    try {
+      windowConfigs = await captureSessionWindows(session);
+    } catch (err) {
+      console.error(`Could not find tmux session "${session}".`);
+      console.error((err as Error).message);
+      return;
+    }
+
+    const defaultName = CONFIG_NAME_PATTERN.test(session)
+      ? session
+      : session.replace(/[^A-Za-z0-9_-]+/g, "-");
+
+    const configName = await Input.prompt({
+      message: "Save session as",
+      default: defaultName,
+      validate: (value) =>
+        CONFIG_NAME_PATTERN.test(value) ||
+        "Use only letters, numbers, dashes, and underscores.",
+    });
+
+    const existingMetadata = doesConfigFileExist(configName)
+      ? readExistingMetadata(configName)
+      : undefined;
+
+    if (doesConfigFileExist(configName)) {
+      const overwrite = await Confirm.prompt({
+        message: `Config "${configName}" already exists. Overwrite?`,
+        default: false,
+      });
+      if (!overwrite) {
+        console.log("Save cancelled.");
+        return;
+      }
+    }
+
+    const description = await Input.prompt({
+      message: "Description (optional)",
+      default: existingMetadata?.description ?? "",
+    });
+
+    const now = new Date().toISOString();
+    const metadata: IConfigMetadata = {
+      createdAt: existingMetadata?.createdAt ?? now,
+      ...(existingMetadata ? { updatedAt: now } : {}),
+      ...(description.trim() ? { description: description.trim() } : {}),
+      sourceSession: session,
+      hostname: await tryRun("uname", ["-n"]),
+      user: Deno.env.get("USER"),
+      tmuxVersion: await tryRun("tmux", ["-V"]),
+      disconnectedVersion: VERSION,
+    };
+
+    const config = {
+      name: configName,
+      basePath: "~/",
+      startingWindow: "1",
+      metadata,
+      windows: windowConfigs,
+    };
+
+    const outputPath = writeConfigFile(configName, config);
+    console.log(
+      `Saved ${windowConfigs.length} window(s) from "${session}" to: ${outputPath}`,
+    );
+    console.log(`Restore it with: disconnected start ${configName}`);
   });
 
 await new Command()
   .name("Disconnected")
-  .version("0.5.0")
+  .version(VERSION)
   .description(
     "Disconnected is a simple tmux session creator. Using JSON you can specify how many windows you want, and what commands to run in each of those windows.",
   )
@@ -425,4 +573,5 @@ await new Command()
   .command("edit", editConfigCommand)
   .command("rm", rmConfigCommand)
   .command("capture", captureCommand)
+  .command("save", saveCommand)
   .parse(Deno.args);

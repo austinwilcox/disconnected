@@ -73,6 +73,7 @@ chmod +x ./dist/disconnected
 | `disconnected edit <name>` | Edit an existing config file |
 | `disconnected rm <name>` | Delete a config file |
 | `disconnected capture <session> [outputName]` | Capture a running tmux session into a config file |
+| `disconnected save [session]` | Interactively save a tmux session (defaults to current) with metadata |
 
 ## The Config File
 
@@ -154,6 +155,32 @@ disconnected capture <session-name> [output-name]
 ```
 
 This will inspect the running session, record window names, working directories, pane layouts, and active commands, then save the result as a JSON config file in `~/.config/disconnected`. Useful for saving a session you built manually so you can recreate it later.
+
+## Save Command
+
+`save` snapshots the windows and panes of a tmux session into a config file, similar to tmux-resurrect:
+
+```bash
+disconnected save            # inside tmux: saves the current session
+disconnected save <session>  # save any running session by name
+```
+
+You'll be prompted for a config name (defaults to the session name) and an optional description. If the name already exists you'll be asked before overwriting. The config gets a `metadata` block:
+
+```json
+"metadata": {
+  "createdAt": "2026-11-30T20:09:41.153Z",
+  "updatedAt": "2026-11-30T20:15:02.004Z",
+  "description": "API + frontend dev setup",
+  "sourceSession": "work",
+  "hostname": "my-laptop",
+  "user": "austin",
+  "tmuxVersion": "tmux 3.6",
+  "disconnectedVersion": "0.6.0"
+}
+```
+
+`createdAt` is kept when you overwrite an existing save; `updatedAt` records the latest save. Restore with `disconnected start <name>`.
 
 ## TODO
 
