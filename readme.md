@@ -89,7 +89,7 @@ startingWindow: The default option is 1, in my tmux config I do 1-9, and I don't
 
 windows:
 *  name: Name of the tmux window
-*  basePath: This ***may*** build on the global basePath, so if your basePath is set globally is ```~/Software``` this one could drill down into the tools folder by suppyling ```tools``` as the option here. With the concatenateBasePathToGlobalBasePath you now have to specify that value as true if you want to build off the global base path.
+*  basePath: This ***may*** build on the global basePath, so if your basePath is set globally is ```~/Software``` this one could drill down into the tools folder by suppyling ```tools``` as the option here. With the concatenateBasePathToGlobalBasePath you now have to specify that value as true if you want to build off the global base path. If left blank, the window starts in the global basePath (and a pane starts in its window's directory).
 *  commands: A series of shell commands that you want run in that window.
 *  shouldCloseAfterCommand: tells tmux whether or not to close the window after the commands are complete.
 *  concatenateBasePathToGlobalBasePath: determines whether or not to concatenate the global basePath with the window basePath. Default value is false.

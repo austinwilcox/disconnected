@@ -9,35 +9,18 @@ import {
   doesConfigFileExist,
   isTmuxSessionCurrentlyRunning,
 } from "./utils/index.ts";
-import { Tmux, TmuxBuilder } from "./utils/tmux.ts";
+import { Tmux } from "./utils/tmux.ts";
+import { buildStartScript, IWindow } from "./utils/session.ts";
 
 const VERSION = "0.6.0";
 const home = Deno.env.get("HOME");
 const isInTmux = Deno.env.get("TERM_PROGRAM")?.includes("tmux");
-const shell = Deno.env.get("SHELL") ?? "";
 const basePathToDisconnectedDirectory = `${home}/.config/disconnected`;
 let editor = Deno.env.get("EDITOR");
 if (!editor) {
   editor = "nano";
 }
 const decoder = new TextDecoder("utf-8");
-
-interface IPane {
-  split: string;
-  basePath: string;
-  commands: string[];
-  shouldCloseAfterCommand: boolean;
-  concatenateBasePathToGlobalBasePath: boolean;
-}
-
-interface IWindow {
-  name: string;
-  basePath: string;
-  commands: string[];
-  shouldCloseAfterCommand: boolean;
-  concatenateBasePathToGlobalBasePath: boolean;
-  panes?: IPane[];
-}
 
 const baseConfigFile = `{
   "name": "SampleBaseConfig",
@@ -109,120 +92,19 @@ const startCommand = new Command()
 
     const data = decoder.decode(file);
     const configFile = JSON.parse(data.toString());
-    const lines = [];
-    const tmuxBuilder = new TmuxBuilder();
-    tmuxBuilder.dryRun();
-    configFile.windows.forEach((window: IWindow, index: number) => {
-      if (!window.name) {
-        const error = `Window name is required for window ${index + 1}`;
-        console.error(error);
-        throw new Error(error);
-      }
-      if (configFile.basePath.includes("~")) {
-        configFile.basePath = configFile.basePath.replace("~", home as string);
-      }
-      if (window.basePath.includes("~")) {
-        window.basePath = window.basePath.replace("~", home as string);
-      }
-      if (window.name.includes(" ")) {
-        window.name = window.name.replace(" ", "-");
-      }
-      const windowNumber = index + 1;
-      const windowPaneNumber = 1;
-      if (index === 0) {
-        tmuxBuilder.newSession(name, configFile.basePath);
-        lines.push(`tmux new-session -d -s ${name} -n ${window.name}`);
-      } else {
-        tmuxBuilder.newWindow(name, { startDirectory: configFile.basePath });
-        lines.push(`tmux neww -t ${name} -n "${window.name}"`);
-      }
-
-      if (window.concatenateBasePathToGlobalBasePath) {
-        lines.push(
-          `tmux send -t ${name}:${windowNumber}.${windowPaneNumber} "cd ${
-            path.join(
-              configFile.basePath,
-              window.basePath,
-            )
-          }" C-m`,
-        );
-      } else {
-        lines.push(
-          `tmux send -t ${name}:${windowNumber}.${windowPaneNumber} "cd ${window.basePath}" C-m`,
-        );
-      }
-
-      window.commands.forEach((cmd: string) => {
-        lines.push(
-          `tmux send -t ${name}:${windowNumber}.${windowPaneNumber} "${cmd}" C-m`,
-        );
+    let script: string;
+    try {
+      script = buildStartScript(name, configFile, {
+        home: home as string,
+        isInTmux: Boolean(isInTmux),
       });
+    } catch (err) {
+      console.error((err as Error).message);
+      return;
+    }
 
-      if (
-        "shouldCloseAfterCommand" in window &&
-        window.shouldCloseAfterCommand
-      ) {
-        lines.push(
-          `tmux send -t ${name}:${windowNumber}.${windowPaneNumber} "exit" C-m`,
-        );
-      }
-
-      if (window.panes) {
-        let paneCounter = 2;
-        window.panes.forEach((pane: IPane) => {
-          const splitFlag = pane.split === "horizontal" ? "-h" : "-v";
-          lines.push(
-            `tmux split-window ${splitFlag} -t ${name}:${windowNumber}`,
-          );
-
-          let panePath = pane.basePath;
-          if (panePath.includes("~")) {
-            panePath = panePath.replace("~", home as string);
-          }
-
-          if (pane.concatenateBasePathToGlobalBasePath) {
-            lines.push(
-              `tmux send -t ${name}:${windowNumber}.${paneCounter} "cd ${
-                path.join(
-                  configFile.basePath,
-                  panePath,
-                )
-              }" C-m`,
-            );
-          } else if (panePath) {
-            lines.push(
-              `tmux send -t ${name}:${windowNumber}.${paneCounter} "cd ${panePath}" C-m`,
-            );
-          }
-
-          pane.commands.forEach((cmd: string) => {
-            lines.push(
-              `tmux send -t ${name}:${windowNumber}.${paneCounter} "${cmd}" C-m`,
-            );
-          });
-
-          if (
-            "shouldCloseAfterCommand" in pane &&
-            pane.shouldCloseAfterCommand
-          ) {
-            lines.push(
-              `tmux send -t ${name}:${windowNumber}.${paneCounter} "exit" C-m`,
-            );
-          }
-
-          paneCounter++;
-        });
-      }
-    });
-    lines.push(`tmux select-window -t ${configFile.startingWindow}`);
-    lines.push(
-      `tmux ${isInTmux ? "switch-client" : "attach"} -t ${name} ${
-        isInTmux ? "" : `-c ${configFile.basePath}`
-      }`,
-    );
-
-    const runTmuxCommand = new Deno.Command(shell, {
-      args: ["-c", lines.join("\n")],
+    const runTmuxCommand = new Deno.Command("sh", {
+      args: ["-c", script],
     });
     runTmuxCommand.spawn();
 
