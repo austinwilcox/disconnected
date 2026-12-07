@@ -8,14 +8,15 @@ Disconnected is a simple tmux session creator. Using JSON you can specify how ma
 
 ```bash
 deno compile --allow-read --allow-env --allow-write --allow-run --output ./dist/disconnected index.ts
+chmod +x ./dist/disconnected
 ```
 or you can download the most recent release in the releases.
 
 3. This will generate a disconnected executable that you can run on your machine. You can add this directory to your path, or toss it in the bin folder with your shell.
+NOTE: Depending on your user permissions you may need to run this with sudo.
 ```bash
 cp ./dist/disconnected /usr/local/bin
 ```
-NOTE: Depending on your user permissions you may need to run this with sudo.
 
 4. After you have disconnected added to path run
 ```bash
@@ -39,28 +40,6 @@ with nameOfService being whatever you would like to call the config file
 <!-- TODO: Do some name validation here to ensure no spaces are in the name -->
 
 6. You'll be presented with a json file in your editor of choice that you can modify and edit to setup your sessions.
-
-## Recommended tmux Config
-
-To have new splits open in the current pane's directory, add the following to your `~/.tmux.conf`:
-
-```
-bind | split-window -h -c "#{pane_current_path}"
-bind - split-window -v -c "#{pane_current_path}"
-```
-
-Then reload your config:
-
-```bash
-tmux source-file ~/.tmux.conf
-```
-
-## Build from source
-
-```
-deno compile --allow-read --allow-env --allow-write --allow-run --output ./dist/disconnected index.ts
-chmod +x ./dist/disconnected
-```
 
 ## Commands
 
